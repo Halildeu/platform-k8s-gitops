@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: site-ops-waha-sessions
+  labels:
+    app.kubernetes.io/name: site-ops-waha
+    app.kubernetes.io/component: whatsapp-gateway
+    app.kubernetes.io/part-of: site-ops
+spec:
+  # Holds the paired WhatsApp session. Losing it means pairing the phone
+  # again by QR; it holds no business record — those live in site-ops-service.
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi

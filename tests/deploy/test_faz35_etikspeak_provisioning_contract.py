@@ -2311,8 +2311,12 @@ spec:
         self.assertIsNotNone(quota_patch)
         patch = quota_patch.group(1)
         expected = {
-            "/spec/hard/limits.cpu": "17",
-            "/spec/hard/services": "40",
+            # 17 -> 20 and 40 -> 46 (#3905, 2027-01-01): live stood at 16700m/17000m
+            # and 39/40, so the two site-ops workloads could not be admitted. Raised
+            # with headroom for the same reason as secrets below; the Etik Speak
+            # reserve this test protects only grows.
+            "/spec/hard/limits.cpu": "20",
+            "/spec/hard/services": "46",
             # 45 -> 52 (ES-212 #3370): the identity ExternalSecret was refused live at
             # exactly 45/45. Raised with headroom rather than +1 because this ceiling has
             # been bumped one secret at a time on four separate occasions, each by the

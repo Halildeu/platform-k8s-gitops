@@ -1,0 +1,146 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: site-ops-waha
+  labels:
+    app.kubernetes.io/name: site-ops-waha
+    app.kubernetes.io/component: whatsapp-gateway
+    app.kubernetes.io/part-of: site-ops
+  annotations:
+    acik.com/tracked-by: "platform-k8s-gitops#3905"
+spec:
+  # Environment overlays must opt in explicitly.
+  replicas: 0
+  revisionHistoryLimit: 2
+  # One WhatsApp session, one writer of its store: never two pods at once.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: site-ops-waha
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: site-ops-waha
+        app.kubernetes.io/component: whatsapp-gateway
+        app.kubernetes.io/part-of: site-ops
+    spec:
+      serviceAccountName: site-ops-waha
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      # The image defaults to root. Measured on k3d-test 2027-01-01 with this
+      # exact digest: it starts and serves as uid 1000 (the image's "node"
+      # user) on a read-only root filesystem, given the three writable mounts
+      # below.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: waha
+          image: docker.io/devlikeapro/waha:OVERLAY_MUST_OVERRIDE
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 3000
+              protocol: TCP
+          env:
+            - name: WHATSAPP_DEFAULT_ENGINE
+              value: GOWS
+            # Both keys come from the one secret site-ops-service also reads,
+            # so the two sides cannot drift apart. Only these two entries are
+            # referenced; the database login in the same secret never reaches
+            # this pod.
+            - name: WAHA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: site-ops-service-secrets
+                  key: SITE_OPS_WAHA_API_KEY
+            - name: WHATSAPP_HOOK_HMAC_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: site-ops-service-secrets
+                  key: SITE_OPS_WAHA_HMAC_KEY
+            # Every session reports to site-ops-service, and only new messages.
+            - name: WHATSAPP_HOOK_URL
+              value: http://site-ops-service:8102/internal/channel/waha/webhook
+            - name: WHATSAPP_HOOK_EVENTS
+              value: message
+            # Links to received files point back at this Service.
+            - name: WAHA_BASE_URL
+              value: http://site-ops-waha:3000
+            # Received files are not fetched or stored. Nothing uses them yet,
+            # and the image's media libraries carry known vulnerabilities; the
+            # slice that needs photos turns this on together with its own
+            # answer to that.
+            - name: WHATSAPP_DOWNLOAD_MEDIA
+              value: "false"
+            # No browser-facing surface: the API is the only way in.
+            - name: WAHA_DASHBOARD_ENABLED
+              value: "false"
+            - name: WHATSAPP_SWAGGER_ENABLED
+              value: "false"
+            # The image ships a 16 GiB Node heap ceiling; keep it under the
+            # container limit so the process collects instead of being killed.
+            - name: NODE_OPTIONS
+              value: --max-old-space-size=640 --network-family-autoselection-attempt-timeout=2000
+          resources:
+            # Measured idle on k3d-test: 1m CPU, 348Mi.
+            requests:
+              cpu: 100m
+              memory: 384Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+          # /ping answers without the API key and without touching a session.
+          # Measured start is about a minute; the budget is the repository's
+          # 600 s floor for every base app, so a slow image pull or a busy node
+          # is not mistaken for a dead process.
+          startupProbe:
+            httpGet:
+              path: /ping
+              port: http
+            failureThreshold: 120
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /ping
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: sessions
+              mountPath: /app/.sessions
+            - name: media
+              mountPath: /app/.media
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: sessions
+          persistentVolumeClaim:
+            claimName: site-ops-waha-sessions
+        - name: media
+          emptyDir:
+            sizeLimit: 1Gi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 1Gi

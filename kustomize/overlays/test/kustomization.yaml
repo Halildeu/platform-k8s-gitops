@@ -35,6 +35,8 @@ resources:
   - ../../base/apps/transcript-service    # Faz 24 Meeting Intelligence foundation (#411; test-only, prod D30 cutover'a defer)
   - ../../base/apps/audit-event-consumer-service    # Faz 24 KVKK audit pipeline Redis consumer (#1249; test-only, prod D30 cutover'a defer)
   - ../../base/apps/budget-service    # Budget Control product cell (#3007; TEST first, ERP source writes forbidden)
+  - ../../base/apps/site-ops-service    # Saha koordinasyon (#3905): task lifecycle + WhatsApp channel; TEST only
+  - ../../base/apps/site-ops-waha       # #3905: WhatsApp gateway (WAHA, GOWS engine); ClusterIP only, no ingress
   - ../../base/apps/audit-retention-worker          # Faz 24 audit-archive 7yr WORM CronJob (#1250-D, ADR-0042; test-only, prod §5 gate)
   - ../../base/apps/redis-streams-exporter    # Faz 24 PR-obs-01a (gitops#1247): Redis Streams queue/consumer metrikleri (test-only; prod D30'da)
   - ../../base/apps/redis-streams-exporter/ops    # ServiceMonitor (CRD-gated; ops-bundle'a değil buraya — prod sızıntısı yok)
@@ -72,6 +74,7 @@ resources:
   - netpol-workcube-mssql.yaml       # egress 172.19.0.8/32:11433
   - netpol-ifs-oracle.yaml           # gitops#3594: report/schema-service -> IFS Oracle 10.9.101.110/32:1521
   - netpol-budget-service-api-gateway.yaml  # #3007: exact api-gateway -> budget-service:8101 TEST path
+  - netpol-site-ops-waha.yaml  # #3905: gateway <-> site-ops-service only, plus DNS and public :443
   - netpol-audit-retention-worker.yaml  # #1250-D worker narrow egress: DNS + PG 172.19.0.6/32:5432 + MinIO 172.19.0.252/32:9000
   - netpol-audio-gateway-live-stt-mtls.yaml  # Faz 24 #182/#198: audio-gateway -> platform-ai live-stt app-mTLS 10.99.0.2:8243
   - netpol-audio-gateway-speechmatics.yaml  # Faz 24 #3240: session-selected Speechmatics WSS egress; internal remains default
@@ -756,6 +759,22 @@ images:
     # D30 immutable digest pin (main image build run 27689352546).
     # AUDIT_RETENTION_WORKER_IMAGE_DIGEST (ConfigMap) MUST equal this digest.
     digest: sha256:06d5b9e5eaf88263a5c60010962c12bd4e67a6f5a6644fec45e3dc882ebfe0dd
+
+  - name: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service
+    newName: ghcr.io/halildeu/platform-backend-site-ops-service
+    # #3905: platform-backend PR #1219 (WhatsApp channel), squash 5c26fd3a,
+    # tag sha-5c26fd3. Digest read back from the GHCR package API, not from
+    # a build log.
+    digest: sha256:9bb29df4519148ac7d824c9e47c278d43bf5e46b8151889c625d02ee3f4e8c2a
+
+  - name: docker.io/devlikeapro/waha
+    # #3905: WAHA gows-2026.12.1 (docker.io image-index digest read from the
+    # registry 2027-01-01; linux/amd64 only). D30 immutable pin — the base
+    # carries the OVERLAY_MUST_OVERRIDE fail-closed placeholder.
+    # Scanned before pinning (grype, same day): 36 Critical / 380 High unique
+    # ids, almost all in the Debian base (ffmpeg, curl, openexr). Accepted for
+    # the isolated TEST pilot only — see RB-site-ops-whatsapp-test-activation.
+    digest: sha256:34b3b517ebf10e38e79a885913122c5f1e541cb9f51a7cd181d0f7869eb08d2e
 
   - name: docker.io/oliver006/redis_exporter
     # Faz 24 PR-obs-01a (gitops#1247): redis-streams-exporter v1.86.0
@@ -7847,6 +7866,42 @@ patches:
         path: /spec/replicas
         value: 1
 
+  # #3905 Saha koordinasyon: the base stays fail-closed at zero; TEST runs one
+  # of each. The gateway is Recreate in the base (one WhatsApp session, one
+  # writer), so only the service needs the no-surge rollout.
+  - target:
+      kind: Deployment
+      name: site-ops-service
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+      - op: replace
+        path: /spec/strategy/rollingUpdate/maxSurge
+        value: 0
+      - op: replace
+        path: /spec/strategy/rollingUpdate/maxUnavailable
+        value: 1
+  - target:
+      kind: Deployment
+      name: site-ops-waha
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+  # The channel is on in TEST. The organisation id is the pilot's fixed id:
+  # only people registered under it are answered.
+  - target:
+      kind: ConfigMap
+      name: site-ops-service-config
+    patch: |-
+      - op: replace
+        path: /data/SITE_OPS_WAHA_ENABLED
+        value: "true"
+      - op: add
+        path: /data/SITE_OPS_ORG_ID
+        value: "224bf39a-647c-471b-9e10-8c185a0d53ac"
+
   # gitops#1647 — rollout trigger for the SPRING_DATASOURCE_URL currentSchema
   # change. The URL lives in audit-event-consumer-service-config consumed via
   # envFrom, which is read only at pod start; a ConfigMap-only edit does NOT
@@ -10113,9 +10168,14 @@ patches:
       # quota manifest is applied after that hook, auto-sync could not apply
       # its own quota changes. 17 CPU restores bounded hook/repair headroom;
       # TEST-only limits overcommit, not a request or host-capacity increase.
+      # 2027-01-01 #3905: live was 16700m/17000m, so neither new pod (500m
+      # each) could be admitted. 20 follows the owner's 2026-08-02 direction
+      # recorded below for secrets: headroom in TEST, not +1 per change. It is
+      # a ceiling on declared limits only — measured the same day: 8 cores,
+      # node usage 401m (5%), requests 3620m.
       - op: replace
         path: /spec/hard/limits.cpu
-        value: "17"
+        value: "20"
       - op: replace
         path: /spec/hard/limits.memory
         value: 24Gi
@@ -10127,9 +10187,11 @@ patches:
       # 2026-07-19: Faz 35 Etik Speak adds three Services. Live was 34/36, so
       # the old ceiling could not admit the product cell; 40 leaves three slots
       # after activation. Test-only; prod quota is unchanged.
+      # 2027-01-01 #3905: live was 39/40 and this change adds two Services.
+      # 46 for the same headroom reason as limits.cpu above.
       - op: replace
         path: /spec/hard/services
-        value: "40"
+        value: "46"
       # 2026-06-28: Faz 22.6 #548 dedicated device-key broker adds three
       # isolated ExternalSecret-owned Secrets (runtime, TLS, signer). Live
       # namespace was already secrets=30/30, so keep this test-only object
