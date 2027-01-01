@@ -73,10 +73,12 @@ spec:
             # Links to received files point back at this Service.
             - name: WAHA_BASE_URL
               value: http://site-ops-waha:3000
-            # Received files are not fetched or stored. Nothing uses them yet,
-            # and the image's media libraries carry known vulnerabilities; the
-            # slice that needs photos turns this on together with its own
-            # answer to that.
+            # Nothing is fetched when a message arrives: the image's media
+            # libraries carry known vulnerabilities, and a stranger's file
+            # must never reach this pod. Where an overlay lets site-ops-service
+            # show a report's pictures, the service asks for one message's
+            # picture at a time through the API, and only for pictures a
+            # registered person attached to a completion report.
             - name: WHATSAPP_DOWNLOAD_MEDIA
               value: "false"
             # No browser-facing surface: the API is the only way in.
