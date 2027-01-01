@@ -37,9 +37,12 @@ spec:
           image: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service:OVERLAY_MUST_OVERRIDE
           imagePullPolicy: IfNotPresent
           ports:
-            - name: http
-              containerPort: 8102
-              protocol: TCP
+            # One port, one entry. The application and its actuator share
+            # 8102; a second entry for the same containerPort/protocol is
+            # rejected by server-side apply ("duplicate entries for key").
+            # Named `management` because the spring-actuator probe contract
+            # (check_deployment_contracts) requires the probes to use that
+            # name; the Service targets the number.
             - name: management
               containerPort: 8102
               protocol: TCP
