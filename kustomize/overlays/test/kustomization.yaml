@@ -762,10 +762,10 @@ images:
 
   - name: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service
     newName: ghcr.io/halildeu/platform-backend-site-ops-service
-    # #3905: platform-backend PR #1220 (task commands over chat), squash
-    # 949b68df, tag sha-949b68d. Digest read back from the GHCR package API,
-    # not from a build log. Carries Flyway V3 (additive).
-    digest: sha256:478e7c9c90f5ea41d4531d9eb78e3e54005e9faa0a651b5d83bda9e4d501065e
+    # #3905: platform-backend PR #1221 (support asked from a named person),
+    # squash 8235a9e4, tag sha-8235a9e. Digest read back from the GHCR package
+    # API, not from a build log. No migration in this step (Flyway stays V3).
+    digest: sha256:ab423605882c0986e42f8c3a51e5558584d6ea5b7fa2f17934dae6d148e71fa6
 
   - name: docker.io/devlikeapro/waha
     # #3905: WAHA gows-2026.12.1 (docker.io image-index digest read from the
