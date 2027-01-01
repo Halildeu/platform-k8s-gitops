@@ -1,0 +1,19 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Deliberately NOT part-of=platform: that label opens traffic to and from
+# every platform workload. This is a third-party gateway that handles content
+# from outside, so it only gets the paths an environment overlay names for it
+# (the NetworkPolicy lives in the overlay: the selector labels below would be
+# stamped onto a policy's peer selectors here and rewrite them).
+labels:
+  - pairs:
+      app.kubernetes.io/name: site-ops-waha
+    includeSelectors: true
+    includeTemplates: true
+
+resources:
+  - deployment.yaml
+  - service.yaml
+  - pvc.yaml
+  - serviceaccount.yaml

@@ -22,6 +22,7 @@
 #   --service <name>            Required. One of: auth-service, user-service,
 #                               variant-service, core-data-service,
 #                               report-service, budget-service, schema-service,
+#                               site-ops-service,
 #                               permission-service,
 #                               cross-ai-deployment-protection-test, openfga,
 #                               meeting-analysis-capability,
@@ -122,6 +123,7 @@ fi
 case "$SERVICE" in
   auth-service|user-service|variant-service|core-data-service|\
   report-service|budget-service|schema-service|permission-service|\
+  site-ops-service|\
   cross-ai-deployment-protection-test|meeting-analysis-capability|openfga)
     KV_PATH="kv/data/platform/$SERVICE"
     ;;

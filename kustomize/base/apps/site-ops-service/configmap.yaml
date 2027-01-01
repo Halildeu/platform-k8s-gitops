@@ -1,0 +1,26 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: site-ops-service-config
+  annotations:
+    argocd.argoproj.io/sync-options: Replace=true
+  labels:
+    app.kubernetes.io/name: site-ops-service
+data:
+  SERVER_PORT: "8102"
+
+  # Site coordination owns its own PostgreSQL database; nothing else is read.
+  SITE_OPS_DB_URL: "jdbc:postgresql://postgres:5432/site_ops"
+  SITE_OPS_DB_SCHEMA: "site_ops_service"
+  SITE_OPS_ZONE: "Europe/Istanbul"
+
+  # The WhatsApp channel is off unless an environment overlay turns it on and
+  # names its organisation. When on, the service refuses to start without the
+  # gateway address, both keys and the organisation id.
+  SITE_OPS_WAHA_ENABLED: "false"
+  SITE_OPS_WAHA_BASE_URL: "http://site-ops-waha:3000"
+  SITE_OPS_WAHA_SESSION: "default"
+
+  MANAGEMENT_ENDPOINTS_WEB_EXPOSURE_INCLUDE: "health,info,prometheus"
+  MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: "true"
+  MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: "never"

@@ -48,6 +48,10 @@ path "kv/data/platform/budget-service" {
   capabilities = ["create", "update", "read"]
 }
 
+path "kv/data/platform/site-ops-service" {
+  capabilities = ["create", "update", "read"]
+}
+
 path "kv/data/platform/schema-service" {
   capabilities = ["create", "update", "read"]
 }

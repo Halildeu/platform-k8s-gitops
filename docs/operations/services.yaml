@@ -137,6 +137,39 @@ services:
       test: enabled
       prod: deferred
 
+  - name: site-ops-service
+    repo: platform-backend
+    description: >-
+      Saha koordinasyon (#3905): people, tasks and their lifecycle in its own
+      PostgreSQL database, plus the WhatsApp channel (signed webhook in, queued
+      replies out). Reached only by site-ops-waha inside the namespace; no
+      gateway route and no user-facing endpoint yet.
+    jwt_validates: false  # only endpoint is the HMAC-signed gateway webhook
+    route_external: false
+    workload_kind: Deployment
+    runtime_class: spring-backend
+    probe_contract: spring-actuator
+    environments:
+      test: enabled
+      prod: deferred
+
+  - name: site-ops-waha
+    repo: devlikeapro/waha
+    description: >-
+      #3905 WhatsApp gateway for site-ops-service (WAHA, GOWS engine). An
+      unofficial client: pilot use on a dedicated line only. ClusterIP, no
+      ingress; isolated by its own NetworkPolicy (site-ops-service, DNS and
+      public :443). Holds the paired session on a PVC and no business record.
+    jwt_validates: false  # API-key protected, cluster-internal only
+    route_external: false
+    third_party: true
+    workload_kind: Deployment
+    runtime_class: lab-tool
+    probe_contract: exempt   # third-party image; /ping for all three probes
+    environments:
+      test: enabled
+      prod: deferred   # production needs the official WhatsApp API decision first
+
   - name: schema-service
     repo: platform-backend
     description: MSSQL schema explorer + Workcube ETL coordinator

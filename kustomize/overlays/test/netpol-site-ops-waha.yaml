@@ -1,0 +1,100 @@
+# The gateway does not carry part-of=platform, so none of the namespace's
+# platform-wide allowances apply to it. Under default-deny these are its only
+# paths:
+#   in : site-ops-service -> 3000   (send a message, look up a number)
+#   out: kube-dns                   (resolve WhatsApp's hosts)
+#   out: site-ops-service:8102      (deliver what was received)
+#   out: public internet :443       (WhatsApp itself; private ranges excluded)
+# NetworkPolicy cannot name a host, so the last one is necessarily "any public
+# address on 443". Nothing inside the cluster or the office network is reachable.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: site-ops-waha
+  labels:
+    app.kubernetes.io/name: site-ops-waha
+    app.kubernetes.io/component: netpol
+    app.kubernetes.io/part-of: site-ops
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: site-ops-waha
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: site-ops-service
+      ports:
+        - protocol: TCP
+          port: 3000
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: site-ops-service
+      ports:
+        - protocol: TCP
+          port: 8102
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8       # RFC1918, cluster pod/service networks, office
+              - 100.64.0.0/10    # carrier-grade NAT
+              - 127.0.0.0/8      # loopback
+              - 169.254.0.0/16   # link-local and cloud metadata
+              - 172.16.0.0/12    # RFC1918 and docker/k3d bridges
+              - 192.168.0.0/16   # RFC1918
+      ports:
+        - protocol: TCP
+          port: 443
+---
+# The other half of the two internal paths: site-ops-service is a platform
+# workload, and the platform-wide allowances only cover platform-labelled
+# peers. The gateway is not one, so both directions are named here.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: site-ops-service-waha
+  labels:
+    app.kubernetes.io/name: site-ops-waha
+    app.kubernetes.io/component: netpol
+    app.kubernetes.io/part-of: site-ops
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: site-ops-service
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: site-ops-waha
+      ports:
+        - protocol: TCP
+          port: 8102
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: site-ops-waha
+      ports:
+        - protocol: TCP
+          port: 3000
