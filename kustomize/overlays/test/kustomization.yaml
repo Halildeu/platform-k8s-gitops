@@ -762,11 +762,12 @@ images:
 
   - name: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service
     newName: ghcr.io/halildeu/platform-backend-site-ops-service
-    # #3905: platform-backend PR #1222 (a report's pictures shown to whoever
-    # decides on it — switch off by default and NOT turned on here), squash
-    # eaf03d71, tag sha-eaf03d7. Digest read back from the GHCR package API,
-    # not from a build log. Carries Flyway V4 (additive: two nullable columns).
-    digest: sha256:be39a5a9c6ca7390d49e150c78f9a599f6ae3d0502d94a1b835a988497c327f9
+    # #3905: platform-backend PR #1223 (answering by replying, a menu of what
+    # fits the person, admins adding people from the chat), squash f5dba911,
+    # tag sha-f5dba91. Digest read back from the GHCR package API, not from a
+    # build log. Carries Flyway V5 (additive: outbound_message.reply_prefix,
+    # person.admin DEFAULT FALSE).
+    digest: sha256:819e0c8fb2b95bbb8351c7bff4dd42c1862b13f2d188185261005f6fa82a79d2
 
   - name: docker.io/devlikeapro/waha
     # #3905: WAHA gows-2026.12.1 (docker.io image-index digest read from the
