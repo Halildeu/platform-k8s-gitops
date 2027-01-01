@@ -40,7 +40,10 @@ spec:
             # One port, one entry. The application and its actuator share
             # 8102; a second entry for the same containerPort/protocol is
             # rejected by server-side apply ("duplicate entries for key").
-            - name: http
+            # Named `management` because the spring-actuator probe contract
+            # (check_deployment_contracts) requires the probes to use that
+            # name; the Service targets the number.
+            - name: management
               containerPort: 8102
               protocol: TCP
           envFrom:
@@ -59,21 +62,21 @@ spec:
           startupProbe:
             httpGet:
               path: /actuator/health/liveness
-              port: http
+              port: management
             failureThreshold: 60
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
-              port: http
+              port: management
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
-              port: http
+              port: management
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
