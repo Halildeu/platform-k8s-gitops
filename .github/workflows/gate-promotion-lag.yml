@@ -11,7 +11,12 @@
 #   - workflow_dispatch — operator can run on demand (e.g., before opening
 #     a deliberate-deferral note).
 #   - pull_request on release-candidates/** or prod overlay change — re-
-#     evaluate the lag picture immediately after relevant changes.
+#     evaluate the lag picture immediately after relevant changes. Compared
+#     against the base branch (`--baseline-ref`): only a lag the change
+#     introduces fails. Lag already standing on the base is printed and left
+#     to the scheduled run, which stays red on it. Without that, every PR
+#     touching the catalog was red whatever it contained (measured
+#     2027-01-01: 12 services 112 days behind, scheduled run red daily).
 #
 # Reads:
 #   - release-candidates/<repo>/<digest>.json — D29 ledger entries.
@@ -40,6 +45,8 @@ on:
       - 'scripts/promotion/d29_evidence_policy.py'
       - '.github/workflows/gate-promotion-lag.yml'
       - 'docs/operations/services.yaml'
+      - 'tests/promotion/test_promotion_lag_baseline.py'
+      - 'tests/promotion/test_gate_evidence_check.py'
   schedule:
     # Daily 06:00 UTC — surfaces pipeline lag without operator action.
     - cron: '0 6 * * *'
@@ -78,11 +85,23 @@ jobs:
           chmod +x /usr/local/bin/kubectl
           kubectl version --client=true
 
+      - name: Gate unit tests
+        run: |
+          set -euo pipefail
+          python3 -m unittest -v \
+            tests/promotion/test_gate_evidence_check.py \
+            tests/promotion/test_promotion_lag_baseline.py
+
       - name: Run promotion-lag gate
         env:
           LAG_DAYS: ${{ github.event.inputs.lag_days || '7' }}
+          # Pull requests are judged against their base; schedule and manual
+          # runs have no baseline and fail on every standing lag.
+          BASELINE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
         run: |
           set -euo pipefail
-          python3 scripts/promotion/gate-evidence-check.py \
-            --check-promotion-lag \
-            --lag-days "${LAG_DAYS}"
+          args=(--check-promotion-lag --lag-days "${LAG_DAYS}")
+          if [ -n "${BASELINE_SHA}" ]; then
+            args+=(--baseline-ref "${BASELINE_SHA}")
+          fi
+          python3 scripts/promotion/gate-evidence-check.py "${args[@]}"

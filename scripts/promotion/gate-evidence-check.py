@@ -325,7 +325,7 @@ def latest_verified_per_service(jwt_validates_map: dict[str, bool]) -> dict[str,
     return latest
 
 
-def check_promotion_lag(lag_days: int) -> int:
+def check_promotion_lag(lag_days: int, baseline_ref: str | None = None) -> int:
     """ADR-0023 D5 Guardrail PR-5 — fail-closed gate that detects when a
     test-validated (D29-GREEN) digest has not been promoted to prod for
     longer than ``lag_days``. Prevents prod from silently lagging a
@@ -338,13 +338,157 @@ def check_promotion_lag(lag_days: int) -> int:
       - If that digest is NOT in prod overlay AND verified_at older than
         ``lag_days`` ago, flag as lag.
 
+    ``baseline_ref`` (pull-request mode): the same picture is computed for
+    that ref with this version of the logic and at the same instant, and only
+    lags that are absent from it fail the run. A lag that already stands on
+    the base branch is reported, not failed: the change under review did not
+    cause it and cannot clear it, and the scheduled run — which passes no
+    baseline — keeps failing on it until prod is promoted. If the baseline
+    cannot be evaluated, every lag counts (fail-closed).
+
     Exit codes: 0 OK, 1 lag detected, 2 setup error.
     """
+    now = datetime.now(timezone.utc)
+    rc, lags = _collect_promotion_lags(lag_days, now, verbose=True)
+    if rc != 0:
+        return rc
+
+    print()
+    if not lags:
+        print(
+            f"=== No promotion lag detected — all D29-verified digests either "
+            f"already promoted to prod or within {lag_days}d window ==="
+        )
+        return 0
+
+    failing = lags
+    standing: list[tuple[str, str, int, Path]] = []
+    if baseline_ref:
+        baseline = _baseline_lag_keys(baseline_ref, lag_days, now)
+        if baseline is None:
+            print(
+                f"[WARN] baseline {baseline_ref} could not be evaluated — "
+                f"every lag counts against this change (fail-closed)"
+            )
+        else:
+            failing, standing = split_lags_against_baseline(lags, baseline)
+
+    if standing:
+        print(
+            f"=== {len(standing)} service(s) already lagging on {baseline_ref} "
+            f"— reported, not failed here ==="
+        )
+        for svc, digest, age, rel_path in standing:
+            print(f"  {svc}: digest={digest} verified={age}d ago ledger={rel_path}")
+        print(
+            "This change neither caused nor can clear them. The scheduled run "
+            "of this gate fails on them until prod is promoted."
+        )
+        print()
+
+    if not failing:
+        print(
+            f"=== No promotion lag introduced relative to {baseline_ref} ==="
+        )
+        return 0
+
+    print(
+        f"=== {len(failing)} service(s) with promotion lag > {lag_days}d "
+        f"— gate FAIL ==="
+    )
+    for svc, digest, age, rel_path in failing:
+        print(f"  {svc}: digest={digest} verified={age}d ago ledger={rel_path}")
+    print()
+    print(
+        "To unblock: open prod overlay PR bumping these services to the "
+        "test-validated digest."
+    )
+    # Codex `019e443d` Fix 1 absorb: deferral escape hatch removed —
+    # there is no implemented parser for "promotion-deferred:" in the
+    # ledger schema yet, so the unblock advice promises only the
+    # behaviour the gate actually supports. Formal deferral mechanism
+    # is a follow-up (Guardrail PR-6 ledger-format work).
+    return 1
+
+
+def split_lags_against_baseline(
+    lags: list[tuple[str, str, int, Path]],
+    baseline_keys: set[tuple[str, str]],
+) -> tuple[list[tuple[str, str, int, Path]], list[tuple[str, str, int, Path]]]:
+    """Split lags into (introduced, already standing on the baseline).
+
+    Identity is (service, verified digest). A lag on a different digest of
+    the same service is a new lag: a newer generation was verified and is
+    now the one waiting.
+    """
+    introduced = [lag for lag in lags if (lag[0], lag[1]) not in baseline_keys]
+    standing = [lag for lag in lags if (lag[0], lag[1]) in baseline_keys]
+    return introduced, standing
+
+
+def _baseline_lag_keys(
+    ref: str, lag_days: int, now: datetime
+) -> set[tuple[str, str]] | None:
+    """Lag identities at ``ref``, computed with this file's logic.
+
+    The tree of ``ref`` is extracted to a temporary directory and the module's
+    repo-root globals point at it for the duration of the computation, so the
+    catalog, the ledger and the prod overlay are all read from that ref.
+    Returns None when the ref cannot be extracted or evaluated.
+    """
+    import io
+    import tarfile
+    import tempfile
+
+    global REPO_ROOT, LEDGER_DIR, PROD_OVERLAY
+    saved = (REPO_ROOT, LEDGER_DIR, PROD_OVERLAY)
+    try:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            try:
+                archive = subprocess.check_output(
+                    ["git", "archive", "--format=tar", ref], cwd=saved[0]
+                )
+            except (subprocess.CalledProcessError, OSError) as e:
+                print(f"[WARN] cannot read {ref}: {e}", file=sys.stderr)
+                return None
+            root = Path(tmpdir)
+            try:
+                with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+                    tar.extractall(root, filter="data")
+            except (tarfile.TarError, OSError) as e:
+                print(f"[WARN] cannot extract {ref}: {e}", file=sys.stderr)
+                return None
+            REPO_ROOT = root
+            LEDGER_DIR = root / "release-candidates"
+            PROD_OVERLAY = root / "kustomize" / "overlays" / "prod"
+            try:
+                rc, lags = _collect_promotion_lags(lag_days, now, verbose=False)
+            except (OSError, subprocess.SubprocessError, ValueError) as e:
+                print(f"[WARN] cannot evaluate {ref}: {e}", file=sys.stderr)
+                return None
+            if rc != 0:
+                return None
+            return {(svc, digest) for svc, digest, _, _ in lags}
+    finally:
+        REPO_ROOT, LEDGER_DIR, PROD_OVERLAY = saved
+
+
+def _collect_promotion_lags(
+    lag_days: int, now: datetime, verbose: bool
+) -> tuple[int, list[tuple[str, str, int, Path]]]:
+    """Evaluate the tree at REPO_ROOT. Returns (rc, lags) where rc is 0 or the
+    setup-error code 2, and each lag is (service, digest, age_days, ledger
+    path relative to the repo root)."""
+
+    def say(message: str) -> None:
+        if verbose:
+            print(message)
+
     try:
         render = render_overlay()
     except subprocess.CalledProcessError as e:
         print(f"ERR: cannot render prod overlay: {e}", file=sys.stderr)
-        return 2
+        return 2, []
 
     # Codex `019e443d` Fix 3: per-service digest identity, not global set.
     prod_service_digests = extract_service_digests_from_render(render)
@@ -356,7 +500,7 @@ def check_promotion_lag(lag_days: int) -> int:
             "tracked services; aborting setup-error",
             file=sys.stderr,
         )
-        return 2
+        return 2, []
 
     # Codex `019e443d` Fix 2: lag scope is prod-enabled, pipeline-owned,
     # non-third-party. Zanzibar policy map (jwt_validates_map) stays the
@@ -369,23 +513,22 @@ def check_promotion_lag(lag_days: int) -> int:
             "prod-enabled pipeline-owned service; cannot run lag check",
             file=sys.stderr,
         )
-        return 2
+        return 2, []
 
     services = sorted(pipeline_scope.keys())
     latest = latest_verified_per_service(jwt_validates_map)
 
-    cutoff = datetime.now(timezone.utc) - timedelta(days=lag_days)
-    now = datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=lag_days)
 
-    print(
+    say(
         f"[INFO] promotion-lag check: lag_days={lag_days}, "
         f"cutoff={cutoff.isoformat()}"
     )
-    print(
+    say(
         f"[INFO] services in lag scope (prod-enabled, pipeline-owned, "
         f"non-third-party): {len(services)}"
     )
-    print(
+    say(
         f"[INFO] prod overlay pipeline service-digests parsed: "
         f"{len(prod_service_digests)}"
     )
@@ -406,22 +549,22 @@ def check_promotion_lag(lag_days: int) -> int:
 
         prod_digest = prod_service_digests.get(svc)
         if prod_digest == digest:
-            print(
+            say(
                 f"[OK]   {svc}: latest verified digest "
                 f"{_digest_short(digest)} already in prod (verified {age}d ago)"
             )
             continue
 
         if v_dt < cutoff:
-            print(
+            say(
                 f"[LAG]  {svc}: digest {_digest_short(digest)} verified "
                 f"{age}d ago (>{lag_days}d), NOT in prod "
                 f"(prod has {_digest_short(prod_digest) if prod_digest else '<none>'}; "
                 f"ledger {rel})"
             )
-            lags.append((svc, digest, age, info["path"]))
+            lags.append((svc, digest, age, rel))
         else:
-            print(
+            say(
                 f"[INFO] {svc}: digest {_digest_short(digest)} verified "
                 f"{age}d ago, not yet in prod (within {lag_days}d window)"
             )
@@ -430,41 +573,14 @@ def check_promotion_lag(lag_days: int) -> int:
         # Pipeline-scoped services without ANY D29-verified ledger.
         # Treated as INFO (not failure): new services may not have any
         # ledger yet; D29 evidence gate covers their first prod promotion.
-        print(
+        say(
             f"[INFO] {len(no_ledger)} pipeline service(s) without any "
             f"D29-verified ledger entry (likely never promoted yet): "
             f"{', '.join(no_ledger[:8])}"
             f"{' …' if len(no_ledger) > 8 else ''}"
         )
 
-    print()
-    if lags:
-        print(
-            f"=== {len(lags)} service(s) with promotion lag > {lag_days}d "
-            f"— gate FAIL ==="
-        )
-        for svc, digest, age, rel_path in lags:
-            print(
-                f"  {svc}: digest={digest} verified={age}d ago "
-                f"ledger={rel_path.relative_to(REPO_ROOT)}"
-            )
-        print()
-        print(
-            "To unblock: open prod overlay PR bumping these services to the "
-            "test-validated digest."
-        )
-        # Codex `019e443d` Fix 1 absorb: deferral escape hatch removed —
-        # there is no implemented parser for "promotion-deferred:" in the
-        # ledger schema yet, so the unblock advice promises only the
-        # behaviour the gate actually supports. Formal deferral mechanism
-        # is a follow-up (Guardrail PR-6 ledger-format work).
-        return 1
-
-    print(
-        f"=== No promotion lag detected — all D29-verified digests either "
-        f"already promoted to prod or within {lag_days}d window ==="
-    )
-    return 0
+    return 0, lags
 
 
 def main() -> int:
@@ -484,10 +600,16 @@ def main() -> int:
         help="Threshold (days) — D29-verified digest not promoted to prod for "
         "longer than this is flagged as lag (default: 7).",
     )
+    parser.add_argument(
+        "--baseline-ref",
+        default=None,
+        help="With --check-promotion-lag: fail only on lags absent from this "
+        "ref (pull-request mode). Omitted: every lag fails (scheduled mode).",
+    )
     args = parser.parse_args()
 
     if args.check_promotion_lag:
-        return check_promotion_lag(args.lag_days)
+        return check_promotion_lag(args.lag_days, args.baseline_ref)
 
     # Step 1: Was prod overlay touched in this PR?
     changed = get_changed_files(args.base, args.head)
