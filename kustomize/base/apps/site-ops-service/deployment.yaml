@@ -37,10 +37,10 @@ spec:
           image: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service:OVERLAY_MUST_OVERRIDE
           imagePullPolicy: IfNotPresent
           ports:
+            # One port, one entry. The application and its actuator share
+            # 8102; a second entry for the same containerPort/protocol is
+            # rejected by server-side apply ("duplicate entries for key").
             - name: http
-              containerPort: 8102
-              protocol: TCP
-            - name: management
               containerPort: 8102
               protocol: TCP
           envFrom:
@@ -59,21 +59,21 @@ spec:
           startupProbe:
             httpGet:
               path: /actuator/health/liveness
-              port: management
+              port: http
             failureThreshold: 60
             periodSeconds: 10
             timeoutSeconds: 3
           livenessProbe:
             httpGet:
               path: /actuator/health/liveness
-              port: management
+              port: http
             periodSeconds: 15
             timeoutSeconds: 3
             failureThreshold: 3
           readinessProbe:
             httpGet:
               path: /actuator/health/readiness
-              port: management
+              port: http
             periodSeconds: 10
             timeoutSeconds: 3
             failureThreshold: 3
