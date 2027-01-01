@@ -215,6 +215,23 @@ def test_channel_is_on_in_test_with_a_fixed_organisation():
     assert len(data["SITE_OPS_ORG_ID"]) == 36
 
 
+def test_pictures_are_shown_in_test_while_nothing_is_fetched_on_arrival():
+    data = _one("ConfigMap", "site-ops-service-config")["data"]
+    assert data["SITE_OPS_PICTURES_SHOW_ENABLED"] == "true"
+    # Off everywhere an overlay does not say otherwise.
+    base = yaml.safe_load(
+        (REPO_ROOT / "kustomize/base/apps/site-ops-service/configmap.yaml").read_text(encoding="utf-8")
+    )
+    assert "SITE_OPS_PICTURES_SHOW_ENABLED" not in base["data"]
+    # The gateway itself still downloads nothing when a message arrives.
+    (container,) = _one("Deployment", GATEWAY)["spec"]["template"]["spec"]["containers"]
+    plain = {item["name"]: item["value"] for item in container["env"] if "value" in item}
+    assert plain["WHATSAPP_DOWNLOAD_MEDIA"] == "false"
+    # The ConfigMap is read at start: the change has to roll the pod.
+    annotations = _one("Deployment", SERVICE)["spec"]["template"]["metadata"]["annotations"]
+    assert annotations["site-ops.acik.com/config-rev"]
+
+
 def test_production_carries_none_of_it():
     rendered = yaml.safe_dump_all(_render("kustomize/overlays/prod"))
     assert "site-ops" not in rendered

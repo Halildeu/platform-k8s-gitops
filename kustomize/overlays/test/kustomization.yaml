@@ -7883,6 +7883,12 @@ patches:
       - op: replace
         path: /spec/strategy/rollingUpdate/maxUnavailable
         value: 1
+      # The ConfigMap is read at pod start only; bump this when a value below
+      # changes so the pod is rolled by the sync instead of by hand.
+      - op: add
+        path: /spec/template/metadata/annotations
+        value:
+          site-ops.acik.com/config-rev: "2027-01-01-pictures-on"
   - target:
       kind: Deployment
       name: site-ops-waha
@@ -7902,6 +7908,14 @@ patches:
       - op: add
         path: /data/SITE_OPS_ORG_ID
         value: "224bf39a-647c-471b-9e10-8c185a0d53ac"
+      # Owner-approved for TEST (2027-01-01): whoever decides on a finished
+      # task is shown its pictures. The service asks the gateway for one
+      # message's picture at the moment it is shown — only pictures recorded
+      # as evidence of a report, JPEG/PNG, never stored. The gateway still
+      # fetches nothing when a message arrives.
+      - op: add
+        path: /data/SITE_OPS_PICTURES_SHOW_ENABLED
+        value: "true"
 
   # gitops#1647 — rollout trigger for the SPRING_DATASOURCE_URL currentSchema
   # change. The URL lives in audit-event-consumer-service-config consumed via
