@@ -232,6 +232,21 @@ def test_pictures_are_shown_in_test_while_nothing_is_fetched_on_arrival():
     assert annotations["site-ops.acik.com/config-rev"]
 
 
+def test_requests_from_outside_the_directory_are_taken_only_where_an_overlay_says_so():
+    data = _one("ConfigMap", "site-ops-service-config")["data"]
+    assert data["SITE_OPS_REQUESTS_ACCEPT_UNREGISTERED"] == "true"
+    # Off everywhere an overlay does not say otherwise: the service's own
+    # default keeps nothing a number outside the directory writes.
+    base = yaml.safe_load(
+        (REPO_ROOT / "kustomize/base/apps/site-ops-service/configmap.yaml").read_text(encoding="utf-8")
+    )
+    assert "SITE_OPS_REQUESTS_ACCEPT_UNREGISTERED" not in base["data"]
+    # Taking their words is not taking their files.
+    (container,) = _one("Deployment", GATEWAY)["spec"]["template"]["spec"]["containers"]
+    plain = {item["name"]: item["value"] for item in container["env"] if "value" in item}
+    assert plain["WHATSAPP_DOWNLOAD_MEDIA"] == "false"
+
+
 def test_production_carries_none_of_it():
     rendered = yaml.safe_dump_all(_render("kustomize/overlays/prod"))
     assert "site-ops" not in rendered
