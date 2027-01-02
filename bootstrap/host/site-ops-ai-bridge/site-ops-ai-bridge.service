@@ -1,0 +1,28 @@
+# site-ops AI bridge (#3905) — TEST only. Installed by install.sh.
+# Runs as the unprivileged siteops-ai user: no sudo, no docker, no kubectl.
+[Unit]
+Description=site-ops AI bridge (TEST): reads WhatsApp messages the line cannot make sense of
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=siteops-ai
+Group=siteops-ai
+EnvironmentFile=/etc/site-ops-ai-bridge/environment
+ExecStart=/usr/bin/python3 /opt/site-ops-ai-bridge/bridge.py
+# The listen address belongs to a docker network that appears after boot.
+Restart=always
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/home/siteops-ai
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+
+[Install]
+WantedBy=multi-user.target
