@@ -8,6 +8,9 @@
 #                  db_username, db_password   database login
 #                  waha_api_key               site-ops-service -> gateway API
 #                  waha_hmac_key              gateway -> site-ops-service signature
+#                  assist_token               site-ops-service -> AI bridge (kept as it
+#                                             is; the bridge's installer creates it and
+#                                             scripts/ops/vault-kv-patch-field.sh stores it)
 #
 # Run on the TEST host. Values are generated here and never printed; only key
 # names and yes/no facts are.
@@ -49,6 +52,11 @@ existing_field() {
 DB_PASSWORD=$(openssl rand -hex 24)
 API_KEY=$(existing_field waha_api_key)
 HMAC_KEY=$(existing_field waha_hmac_key)
+# Not ours to create: written once from the bridge's own file. It only has to
+# survive this script's full rewrite of the secret, or the ExternalSecret
+# (which requires it) stops syncing.
+ASSIST_TOKEN=$(existing_field assist_token)
+if [ -n "$ASSIST_TOKEN" ]; then echo "bridge secret: kept"; else echo "bridge secret: none stored"; fi
 if [ "$ROTATE_KEYS" = 1 ] || [ -z "$API_KEY" ]; then API_KEY=$(openssl rand -hex 32); echo "gateway api key: new"; else echo "gateway api key: kept"; fi
 if [ "$ROTATE_KEYS" = 1 ] || [ -z "$HMAC_KEY" ]; then HMAC_KEY=$(openssl rand -hex 32); echo "gateway hmac key: new"; else echo "gateway hmac key: kept"; fi
 
@@ -83,18 +91,21 @@ docker exec "$PG_CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -c "REVOKE ALL O
 echo "PG: role site_ops_app (login only) + database site_ops OK"
 
 # --- Vault: values travel on stdin as JSON, never as arguments ---
-PAYLOAD=$(DB_PASSWORD="$DB_PASSWORD" API_KEY="$API_KEY" HMAC_KEY="$HMAC_KEY" python3 -c '
+PAYLOAD=$(DB_PASSWORD="$DB_PASSWORD" API_KEY="$API_KEY" HMAC_KEY="$HMAC_KEY" ASSIST_TOKEN="$ASSIST_TOKEN" python3 -c '
 import json, os
-print(json.dumps({
+secret = {
     "db_username": "site_ops_app",
     "db_password": os.environ["DB_PASSWORD"],
     "waha_api_key": os.environ["API_KEY"],
     "waha_hmac_key": os.environ["HMAC_KEY"],
-}))')
+}
+if os.environ["ASSIST_TOKEN"]:
+    secret["assist_token"] = os.environ["ASSIST_TOKEN"]
+print(json.dumps(secret))')
 TOKEN=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["root_token"],end="")' "$VAULT_INIT_FILE")
 printf '%s\n%s' "$TOKEN" "$PAYLOAD" | docker exec -i "$VAULT_CONTAINER" env VAULT_ADDR=http://127.0.0.1:8200 \
   sh -c 'IFS= read -r VAULT_TOKEN; export VAULT_TOKEN; vault kv put '"$KV_PATH"' - >/dev/null'
-unset TOKEN PAYLOAD
+unset TOKEN PAYLOAD ASSIST_TOKEN
 echo "VAULT: $KV_PATH written"
 
 # --- Read-back: key names only ---

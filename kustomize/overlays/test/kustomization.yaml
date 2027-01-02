@@ -75,6 +75,7 @@ resources:
   - netpol-ifs-oracle.yaml           # gitops#3594: report/schema-service -> IFS Oracle 10.9.101.110/32:1521
   - netpol-budget-service-api-gateway.yaml  # #3007: exact api-gateway -> budget-service:8101 TEST path
   - netpol-site-ops-waha.yaml  # #3905: gateway <-> site-ops-service only, plus DNS and public :443
+  - site-ops-ai-bridge.yaml    # #3905: site-ops-service -> AI bridge on the TEST host (Service + Endpoints + egress)
   - netpol-audit-retention-worker.yaml  # #1250-D worker narrow egress: DNS + PG 172.19.0.6/32:5432 + MinIO 172.19.0.252/32:9000
   - netpol-audio-gateway-live-stt-mtls.yaml  # Faz 24 #182/#198: audio-gateway -> platform-ai live-stt app-mTLS 10.99.0.2:8243
   - netpol-audio-gateway-speechmatics.yaml  # Faz 24 #3240: session-selected Speechmatics WSS egress; internal remains default
@@ -762,11 +763,10 @@ images:
 
   - name: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service
     newName: ghcr.io/halildeu/platform-backend-site-ops-service
-    # #3905: platform-backend PR #1226 (an answer typed without quoting
-    # completes the question just asked), squash 30281644, tag sha-3028164.
-    # Digest read back from the GHCR package API, not from a build log. No
-    # migration beyond V6 (#1224).
-    digest: sha256:47735654e514d15c81ae077f6e9865ff2222ddf4f69cb7e4d4b5dd3872fef9ba
+    # #3905: platform-backend PR #1227 (words the line cannot make sense of
+    # go to a reader), squash c1177d98, tag sha-c1177d9. Digest read back from
+    # the GHCR package API, not from a build log. No migration beyond V6.
+    digest: sha256:1df7da03b503d11f0ba7dc6d24f29ce1cd0c45b8c0b22b4d072e512b17c031a6
 
   - name: docker.io/devlikeapro/waha
     # #3905: WAHA gows-2026.12.1 (docker.io image-index digest read from the
@@ -7888,7 +7888,7 @@ patches:
       - op: add
         path: /spec/template/metadata/annotations
         value:
-          site-ops.acik.com/config-rev: "2027-01-01-requests-on"
+          site-ops.acik.com/config-rev: "2027-01-02-assist-on"
   - target:
       kind: Deployment
       name: site-ops-waha
@@ -7925,6 +7925,27 @@ patches:
       - op: add
         path: /data/SITE_OPS_REQUESTS_ACCEPT_UNREGISTERED
         value: "true"
+      # Owner's requirement (2027-01-02): words the line cannot make sense of
+      # are read by a language model instead of being answered with "did not
+      # understand". The model only proposes: a look-up runs at once, anything
+      # that changes something is put to the writer and runs on their yes,
+      # under their own rights. It is reached through the bridge on the TEST
+      # host, which runs it with no tools.
+      #
+      # ONLY the owner's own directory entry is read. The model is reached with
+      # the owner's personal subscription, which covers his own trial and
+      # nothing else: nobody may be added to SITE_OPS_ASSIST_PERSONS until the
+      # bridge uses an API key, and staff are told that what they write is
+      # read by a model.
+      - op: add
+        path: /data/SITE_OPS_ASSIST_ENABLED
+        value: "true"
+      - op: add
+        path: /data/SITE_OPS_ASSIST_BASE_URL
+        value: "http://site-ops-ai-bridge:18102"
+      - op: add
+        path: /data/SITE_OPS_ASSIST_PERSONS
+        value: "3e8340ca-1029-4c06-8eea-22e6564cc25f"
 
   # gitops#1647 — rollout trigger for the SPRING_DATASOURCE_URL currentSchema
   # change. The URL lives in audit-event-consumer-service-config consumed via
