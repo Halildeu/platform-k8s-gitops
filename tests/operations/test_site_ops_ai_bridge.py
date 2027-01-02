@@ -23,12 +23,28 @@ UNIT = BRIDGE.with_name("site-ops-ai-bridge.service")
 INSTALL = BRIDGE.with_name("install.sh")
 TOKEN = "t" * 40
 SECRET_WORDS = "korkuluk montajını Murat ustaya verelim"
-ASK = {"system": "You read one message.", "input": SECRET_WORDS, "schema": {"type": "object"}}
+SYSTEM = "You read one message. --tools Bash"
+# What site-ops-service sends (AssistPrompt.SCHEMA in platform-backend).
+SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["kind"],
+    "properties": {
+        "kind": {"type": "string", "enum": ["command", "ask", "none"]},
+        "command": {"type": "string"},
+        "text": {"type": "string"},
+    },
+}
+ASK = {"system": SYSTEM, "input": SECRET_WORDS, "schema": SCHEMA}
 
 FAKE_CLI = r'''#!/usr/bin/env python3
 import json, os, sys, time
 record = os.environ["HOME"] + "/seen.json"
-json.dump({"argv": sys.argv[1:], "stdin": sys.stdin.read(), "env": dict(os.environ), "cwd": os.getcwd()},
+argv = sys.argv[1:]
+prompt_path = argv[argv.index("--system-prompt-file") + 1] if "--system-prompt-file" in argv else ""
+json.dump({"argv": argv, "stdin": sys.stdin.read(), "env": dict(os.environ), "cwd": os.getcwd(),
+           "prompt_path": prompt_path, "prompt": open(prompt_path).read() if prompt_path else None,
+           "prompt_mode": oct(os.stat(prompt_path).st_mode & 0o777) if prompt_path else None},
           open(record, "w"))
 mode = open(os.environ["HOME"] + "/mode").read().strip()
 if mode == "slow":
@@ -112,11 +128,36 @@ def test_an_answer_comes_back_unchanged_and_the_model_runs_with_no_tools(bridge)
     assert "--strict-mcp-config" in argv and "--no-session-persistence" in argv
     assert argv[argv.index("--permission-mode") + 1] == "dontAsk"
     assert argv[argv.index("--model") + 1] == "claude-opus-5-6"
-    assert argv[argv.index("--system-prompt") + 1] == ASK["system"]
-    assert json.loads(argv[argv.index("--json-schema") + 1]) == ASK["schema"]
+    assert json.loads(argv[argv.index("--json-schema") + 1]) == SCHEMA
     assert seen["stdin"] == SECRET_WORDS
-    assert SECRET_WORDS not in " ".join(argv), "what is read must not show in the process list"
     assert seen["cwd"].endswith("/work")
+
+
+def test_nothing_the_caller_sends_is_on_the_command_line(bridge):
+    _call(bridge)
+
+    seen = _seen(bridge)
+    joined = " ".join(seen["argv"])
+    assert SECRET_WORDS not in joined, "what is read must not show in the process list"
+    assert SYSTEM not in joined and "--system-prompt" not in [a for a in seen["argv"] if a != "--system-prompt-file"]
+    assert seen["argv"].count("--tools") == 1, "a prompt that looks like a flag must not become one"
+    # The prompt travels through a private file that is gone afterwards.
+    assert seen["prompt"] == SYSTEM
+    assert seen["prompt_mode"] == "0o600"
+    assert seen["prompt_path"].startswith(seen["cwd"])
+    assert not Path(seen["prompt_path"]).exists()
+
+
+@pytest.mark.parametrize("schema", [
+    {"type": "object"},
+    {**SCHEMA, "additionalProperties": True},
+    {**SCHEMA, "properties": {**SCHEMA["properties"], "shell": {"type": "string"}}},
+])
+def test_a_caller_that_expects_another_shape_is_refused(bridge, schema):
+    status, body, _ = _call(bridge, body={**ASK, "schema": schema})
+
+    assert (status, body) == (400, {"error": "schema-mismatch"})
+    assert not (bridge["home"] / "seen.json").exists()
 
 
 def test_the_model_gets_a_small_fixed_environment_without_an_api_key(bridge):
@@ -152,9 +193,10 @@ def test_a_failing_or_slow_model_is_reported_not_passed_on(bridge, mode, expecte
 @pytest.mark.parametrize("body", [
     {"system": "s", "input": "i"},
     {"system": "s", "input": "i", "schema": "not-an-object"},
-    {"system": "", "input": "i", "schema": {}},
-    {"system": "s", "input": "   ", "schema": {}},
-    {"system": "s" * 9000, "input": "i", "schema": {}},
+    {"system": "", "input": "i", "schema": SCHEMA},
+    {"system": "s", "input": "   ", "schema": SCHEMA},
+    {"system": "s" * 9000, "input": "i", "schema": SCHEMA},
+    {"system": ["s"], "input": "i", "schema": SCHEMA},
     ["not", "an", "object"],
 ])
 def test_a_malformed_question_never_reaches_the_model(bridge, body):

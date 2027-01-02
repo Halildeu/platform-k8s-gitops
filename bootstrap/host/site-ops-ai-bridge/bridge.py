@@ -3,11 +3,15 @@
 language model what a WhatsApp message means.
 
 The service sends one question at a time: a system prompt, the text to read
-and the JSON Schema the answer must follow. This process runs the Claude Code
-CLI for it with every tool switched off, so the model can only answer in that
+and the shape it expects the answer in. This process runs the Claude Code CLI
+for it with every tool switched off, so the model can only answer in that
 shape; it cannot read files, run commands or reach the network. The answer is
 passed back unchanged. What it means, and whether anything is done with it, is
 decided by the service under the writer's own rights.
+
+Nothing a caller sends ever becomes part of the command line: the shape of the
+answer is fixed here (a caller that expects another shape is refused), the
+system prompt goes through a private file and the text through stdin.
 
 Nothing that is read or answered is written to the log: only the time taken
 and whether it worked.
@@ -26,6 +30,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,10 +38,22 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 MAX_BODY = 64 * 1024
 MAX_SYSTEM = 8_000
 MAX_INPUT = 24_000
-MAX_SCHEMA = 4_000
 MIN_TOKEN = 32
 PARALLEL = 2
 QUEUE_WAIT_S = 5
+
+# The one shape an answer can have. It is the service's AssistPrompt.SCHEMA
+# (platform-backend, site-ops-service); the two have to change together.
+ANSWER_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["kind"],
+    "properties": {
+        "kind": {"type": "string", "enum": ["command", "ask", "none"]},
+        "command": {"type": "string"},
+        "text": {"type": "string"},
+    },
+}
 
 
 class Settings:
@@ -61,19 +78,29 @@ class ModelFailed(Exception):
     """The model gave no usable answer; the reason is safe to log."""
 
 
-def ask_model(settings, system, text, schema):
+def ask_model(settings, system, text):
     """Runs the CLI once with no tools and returns the structured answer."""
+    prompt_file = tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=settings.workdir,
+                                              prefix="system-", suffix=".txt", delete=False)
+    try:
+        with prompt_file:
+            prompt_file.write(system)
+        return run_cli(settings, prompt_file.name, text)
+    finally:
+        os.unlink(prompt_file.name)
+
+
+def run_cli(settings, prompt_path, text):
     argv = [
         settings.claude, "-p",
         "--model", settings.model,
         "--output-format", "json",
-        "--json-schema", json.dumps(schema, ensure_ascii=False),
-        "--system-prompt", system,
+        "--json-schema", json.dumps(ANSWER_SCHEMA),
+        "--system-prompt-file", prompt_path,
         "--tools", "",
         "--strict-mcp-config",
         "--no-session-persistence",
         "--permission-mode", "dontAsk",
-        "--max-turns", "4",
     ]
     # A fixed, small environment: in particular no ANTHROPIC_API_KEY, which
     # would silently replace the signed-in account.
@@ -158,17 +185,22 @@ def make_handler(settings, slots):
             except (ValueError, KeyError, TypeError):
                 self._answer(400, {"error": "bad-request"}, started)
                 return
-            if (not isinstance(system, str) or not isinstance(text, str) or not isinstance(schema, dict)
+            if (not isinstance(system, str) or not isinstance(text, str)
                     or not system.strip() or not text.strip()
-                    or len(system) > MAX_SYSTEM or len(text) > MAX_INPUT
-                    or len(json.dumps(schema)) > MAX_SCHEMA):
+                    or len(system) > MAX_SYSTEM or len(text) > MAX_INPUT):
                 self._answer(400, {"error": "bad-request"}, started)
+                return
+            if schema != ANSWER_SCHEMA:
+                # The caller and this bridge no longer agree on what an answer
+                # looks like; answering in another shape would be worse than not
+                # answering.
+                self._answer(400, {"error": "schema-mismatch"}, started, "schema-mismatch")
                 return
             if not slots.acquire(timeout=QUEUE_WAIT_S):
                 self._answer(429, {"error": "busy"}, started)
                 return
             try:
-                answer = ask_model(settings, system, text, schema)
+                answer = ask_model(settings, system, text)
             except subprocess.TimeoutExpired:
                 self._answer(504, {"error": "timeout"}, started, "timeout")
                 return
