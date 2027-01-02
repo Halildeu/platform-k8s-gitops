@@ -28,6 +28,7 @@ Settings come from the environment (see site-ops-ai-bridge.service):
 import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -41,6 +42,10 @@ MAX_INPUT = 24_000
 MIN_TOKEN = 32
 PARALLEL = 2
 QUEUE_WAIT_S = 5
+READ_WAIT_S = 15
+MAX_CHUNK_LINE = 256
+MAX_TRAILER_LINES = 16
+CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]{1,8}")
 
 # The one shape an answer can have. It is the service's AssistPrompt.SCHEMA
 # (platform-backend, site-ops-service); the two have to change together.
@@ -130,12 +135,73 @@ def run_cli(settings, prompt_path, text):
     return answer
 
 
+class BadBody(Exception):
+    """The request body could not be read as sent."""
+
+
+class TooLarge(Exception):
+    """The request body is larger than anything this bridge is asked to read."""
+
+
+def read_chunked(stream):
+    """The body of a request sent in chunks (RFC 9112 section 7.1), at most MAX_BODY bytes.
+
+    Spring's RestClient over the JDK HTTP client, which is what site-ops-service
+    calls with, streams its body and so never states a length up front.
+    """
+    body = bytearray()
+    while True:
+        line = stream.readline(MAX_CHUNK_LINE + 1)
+        if not line.endswith(b"\n"):
+            raise BadBody("chunk-size-line")
+        size_text = line.split(b";", 1)[0].strip()
+        if not CHUNK_SIZE.fullmatch(size_text):
+            raise BadBody("chunk-size")
+        size = int(size_text, 16)
+        if size == 0:
+            break
+        if len(body) + size > MAX_BODY:
+            raise TooLarge()
+        chunk = stream.read(size)
+        if len(chunk) != size or stream.readline(3) != b"\r\n":
+            raise BadBody("chunk-data")
+        body += chunk
+    for _ in range(MAX_TRAILER_LINES):
+        line = stream.readline(MAX_CHUNK_LINE + 1)
+        if line in (b"\r\n", b"\n"):
+            return bytes(body)
+        if not line.endswith(b"\n"):
+            break
+    raise BadBody("chunk-trailer")
+
+
 def make_handler(settings, slots):
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "site-ops-ai-bridge"
         sys_version = ""
         protocol_version = "HTTP/1.1"
+        # How long one read from the caller may take; not a limit on the model.
+        timeout = READ_WAIT_S
+
+        def _body(self):
+            """The bytes the caller sent, whichever of the two ways it framed them."""
+            encoding = self.headers.get("Transfer-Encoding")
+            stated = self.headers.get("Content-Length")
+            if encoding is not None:
+                # Both framings at once is how one request gets read as two.
+                if stated is not None or encoding.strip().lower() != "chunked":
+                    raise BadBody("framing")
+                return read_chunked(self.rfile)
+            if stated is None or not stated.strip().isdigit():
+                raise LookupError("length-required")
+            length = int(stated)
+            if length <= 0 or length > MAX_BODY:
+                raise TooLarge()
+            body = self.rfile.read(length)
+            if len(body) != length:
+                raise BadBody("short-body")
+            return body
 
         def log_message(self, *_args):
             # The default line carries the request path only, but nothing of
@@ -172,15 +238,19 @@ def make_handler(settings, slots):
                 self._answer(401, {"error": "unauthorized"}, started)
                 return
             try:
-                length = int(self.headers.get("Content-Length", ""))
-            except ValueError:
-                self._answer(411, {"error": "length-required"}, started)
+                body = self._body()
+            except LookupError:
+                self._answer(411, {"error": "length-required"}, started, "length-required")
                 return
-            if length <= 0 or length > MAX_BODY:
-                self._answer(413, {"error": "too-large"}, started)
+            except TooLarge:
+                self._answer(413, {"error": "too-large"}, started, "too-large")
+                return
+            except (BadBody, OSError) as failed:
+                self._answer(400, {"error": "bad-request"}, started,
+                             "body:" + (str(failed) if isinstance(failed, BadBody) else type(failed).__name__))
                 return
             try:
-                asked = json.loads(self.rfile.read(length).decode("utf-8"))
+                asked = json.loads(body.decode("utf-8"))
                 system, text, schema = asked["system"], asked["input"], asked["schema"]
             except (ValueError, KeyError, TypeError):
                 self._answer(400, {"error": "bad-request"}, started)
