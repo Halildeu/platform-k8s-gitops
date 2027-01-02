@@ -12,6 +12,7 @@ import http.client
 import importlib.util
 import json
 import os
+import socket
 import stat
 import threading
 from pathlib import Path
@@ -110,6 +111,30 @@ def _call(bridge, method="POST", path="/v1/read", body=ASK, token=TOKEN, raw=Non
     text = response.read().decode("utf-8")
     connection.close()
     return response.status, json.loads(text), response.getheader("Server", "")
+
+
+def _streamed(bridge, pieces, token=TOKEN):
+    """Send a body the way site-ops-service does: in chunks, with no length stated."""
+    connection = http.client.HTTPConnection("127.0.0.1", bridge["port"], timeout=10)
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + token,
+               "Transfer-Encoding": "chunked"}
+    connection.request("POST", "/v1/read", body=iter(pieces), headers=headers, encode_chunked=True)
+    response = connection.getresponse()
+    text = response.read().decode("utf-8")
+    connection.close()
+    return response.status, json.loads(text)
+
+
+def _wire(bridge, head, payload):
+    """Send bytes exactly as given; what comes back is the status line's code."""
+    with socket.create_connection(("127.0.0.1", bridge["port"]), timeout=10) as connection:
+        connection.sendall(("POST /v1/read HTTP/1.1\r\nHost: bridge\r\nAuthorization: Bearer %s\r\n"
+                            "Content-Type: application/json\r\n%s\r\n" % (TOKEN, head)).encode("ascii") + payload)
+        connection.shutdown(socket.SHUT_WR)
+        answer = b""
+        while piece := connection.recv(4096):
+            answer += piece
+    return int(answer.split(b" ", 2)[1])
 
 
 def _seen(bridge):
@@ -211,6 +236,71 @@ def test_an_oversized_question_and_other_paths_are_refused(bridge):
     assert _call(bridge, path="/v1/other")[0] == 404
     assert _call(bridge, method="GET", path="/v1/read")[0] == 404
     assert _call(bridge, method="GET", path="/healthz", token=None)[:2] == (200, {"ok": True})
+    assert not (bridge["home"] / "seen.json").exists()
+
+
+def test_a_question_sent_in_chunks_with_no_length_is_answered_the_same(bridge):
+    # The service's HTTP client streams: the first real message on the line was
+    # turned away with 411 before anything was read, and the line fell back to
+    # "Anlayamadım". A letter split across two chunks must survive too.
+    whole = json.dumps(ASK, ensure_ascii=False).encode("utf-8")
+    cut = whole.index("ı".encode("utf-8")) + 1
+    pieces = [whole[:7], whole[7:cut], whole[cut:]]
+
+    status, answer = _streamed(bridge, pieces)
+
+    assert (status, answer) == (200, {"output": {"kind": "command", "command": "işlerim"}})
+    assert _seen(bridge)["stdin"] == ASK["input"]
+    assert _call(bridge)[:2] == (status, answer)
+
+
+def test_chunk_extensions_and_trailers_are_read_past(bridge):
+    whole = json.dumps(ASK).encode("utf-8")
+    payload = b"%x;note=1\r\n%s\r\n0\r\nX-Checked: yes\r\n\r\n" % (len(whole), whole)
+
+    assert _wire(bridge, "Transfer-Encoding: chunked\r\n", payload) == 200
+
+
+def test_an_oversized_streamed_question_is_refused_unread(bridge):
+    piece = b"x" * (20 * 1024)
+
+    status, answer = _streamed(bridge, [piece] * 4)
+
+    assert (status, answer) == (413, {"error": "too-large"})
+    assert not (bridge["home"] / "seen.json").exists()
+
+
+# A question that would be answered if it were framed properly, so that the
+# framing is the only thing each case below gets wrong.
+GOOD = json.dumps(ASK).encode("utf-8")
+CHUNKED = "Transfer-Encoding: chunked\r\n"
+END = b"\r\n0\r\n\r\n"
+
+
+@pytest.mark.parametrize("head, payload", [
+    (CHUNKED, b"zz\r\n" + GOOD + END),
+    (CHUNKED, b"+%x\r\n" % len(GOOD) + GOOD + END),
+    (CHUNKED, b"0x%x\r\n" % len(GOOD) + GOOD + END),
+    (CHUNKED, b"%x\r\n" % (len(GOOD) + 40) + GOOD + END),
+    (CHUNKED, b"%x\r\n" % len(GOOD) + GOOD + b"\n0\r\n\r\n"),
+    (CHUNKED, b"%x\r\n" % len(GOOD) + GOOD + b"\r\n"),
+    (CHUNKED, b"%x\r\n" % len(GOOD) + GOOD + b"\r\n0\r\n" + b"X-T: 1\r\n" * 40 + b"\r\n"),
+    (CHUNKED, b"%x;" % len(GOOD) + b"a" * 400 + b"\r\n" + GOOD + END),
+    ("Transfer-Encoding: gzip\r\n", b"%x\r\n" % len(GOOD) + GOOD + END),
+    (CHUNKED + "Content-Length: %d\r\n" % len(GOOD), b"%x\r\n" % len(GOOD) + GOOD + END),
+    ("Content-Length: %d\r\n" % (len(GOOD) + 10), GOOD),
+])
+def test_a_body_that_is_not_framed_properly_never_reaches_the_model(bridge, head, payload):
+    assert _wire(bridge, CHUNKED, b"%x\r\n" % len(GOOD) + GOOD + END) == 200
+    (bridge["home"] / "seen.json").unlink()
+
+    assert _wire(bridge, head, payload) == 400
+    assert not (bridge["home"] / "seen.json").exists()
+
+
+def test_a_question_with_no_framing_at_all_is_told_to_state_its_length(bridge):
+    assert _wire(bridge, "", b"") == 411
+    assert _wire(bridge, "Content-Length: two\r\n", b"{}") == 411
     assert not (bridge["home"] / "seen.json").exists()
 
 
