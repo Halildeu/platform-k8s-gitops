@@ -1,0 +1,61 @@
+# #3905 Saha koordinasyon — TEST only. How site-ops-service reaches the AI
+# bridge, a small service on the TEST host that asks a language model what a
+# WhatsApp message means (bootstrap/host/site-ops-ai-bridge/).
+#
+# The bridge listens on the gateway address of the docker network the test
+# cluster's node sits on, and serves only a caller that sends the shared
+# secret. Only site-ops-service is allowed to reach it: the namespace-wide
+# host-bridge allowance does not carry this port, and the WhatsApp gateway's
+# own policy excludes every private range.
+apiVersion: v1
+kind: Service
+metadata:
+  name: site-ops-ai-bridge
+  labels:
+    app.kubernetes.io/name: site-ops-ai-bridge
+    app.kubernetes.io/component: host-bridge
+    app.kubernetes.io/part-of: site-ops
+spec:
+  ports:
+    - name: http
+      port: 18102
+      targetPort: 18102
+      protocol: TCP
+---
+apiVersion: v1
+kind: Endpoints
+metadata:
+  name: site-ops-ai-bridge          # same name as the Service
+  labels:
+    app.kubernetes.io/name: site-ops-ai-bridge
+    app.kubernetes.io/component: host-bridge
+    app.kubernetes.io/part-of: site-ops
+subsets:
+  - addresses:
+      - ip: 172.19.0.1              # gateway of platform-test-net on the TEST host
+    ports:
+      - name: http
+        port: 18102
+        protocol: TCP
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: site-ops-service-ai-bridge
+  labels:
+    app.kubernetes.io/name: site-ops-ai-bridge
+    app.kubernetes.io/component: netpol
+    app.kubernetes.io/part-of: site-ops
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: site-ops-service
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 172.19.0.1/32
+      ports:
+        - protocol: TCP
+          port: 18102

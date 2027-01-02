@@ -192,6 +192,9 @@ def test_both_sides_read_the_same_two_keys():
         "SITE_OPS_DB_PASSWORD": ("kv/platform/site-ops-service", "db_password"),
         "SITE_OPS_WAHA_API_KEY": ("kv/platform/site-ops-service", "waha_api_key"),
         "SITE_OPS_WAHA_HMAC_KEY": ("kv/platform/site-ops-service", "waha_hmac_key"),
+        # Not the gateway's: it is handed its two keys by name (test above),
+        # so the bridge's secret reaches site-ops-service only.
+        "SITE_OPS_ASSIST_TOKEN": ("kv/platform/site-ops-service", "assist_token"),
     }
 
 
@@ -245,6 +248,65 @@ def test_requests_from_outside_the_directory_are_taken_only_where_an_overlay_say
     (container,) = _one("Deployment", GATEWAY)["spec"]["template"]["spec"]["containers"]
     plain = {item["name"]: item["value"] for item in container["env"] if "value" in item}
     assert plain["WHATSAPP_DOWNLOAD_MEDIA"] == "false"
+
+
+def test_only_the_named_person_is_read_by_the_model_and_only_in_test():
+    data = _one("ConfigMap", "site-ops-service-config")["data"]
+    assert data["SITE_OPS_ASSIST_ENABLED"] == "true"
+    assert data["SITE_OPS_ASSIST_BASE_URL"] == "http://site-ops-ai-bridge:18102"
+    # The model is reached with one person's own subscription, which covers
+    # that person's own messages and nobody else's. A second id here needs the
+    # bridge on an API key first.
+    persons = [item for item in data["SITE_OPS_ASSIST_PERSONS"].split(",") if item.strip()]
+    assert len(persons) == 1 and len(persons[0]) == 36
+    base = yaml.safe_load(
+        (REPO_ROOT / "kustomize/base/apps/site-ops-service/configmap.yaml").read_text(encoding="utf-8")
+    )
+    assert not [key for key in base["data"] if key.startswith("SITE_OPS_ASSIST")]
+    # The service's secret carries the bridge's shared secret, from Vault.
+    secret = yaml.safe_load(
+        (REPO_ROOT / "kustomize/overlays/test/eso/site-ops-service/externalsecret.yaml").read_text(encoding="utf-8")
+    )
+    refs = {item["secretKey"]: item["remoteRef"] for item in secret["spec"]["data"]}
+    assert refs["SITE_OPS_ASSIST_TOKEN"] == {"key": "kv/platform/site-ops-service", "property": "assist_token"}
+    # Re-running the provisioning script must not drop it.
+    provision = (REPO_ROOT / "scripts/site-ops/provision-test-pg-vault.sh").read_text(encoding="utf-8")
+    assert "existing_field assist_token" in provision and 'secret["assist_token"]' in provision
+
+
+def test_the_bridge_is_reached_by_site_ops_service_alone():
+    service = _one("Service", "site-ops-ai-bridge")
+    assert service["spec"].get("type", "ClusterIP") == "ClusterIP"
+    assert "selector" not in service["spec"]
+    endpoints = _one("Endpoints", "site-ops-ai-bridge")
+    (subset,) = endpoints["subsets"]
+    (address,) = subset["addresses"]
+    (port,) = subset["ports"]
+    assert ipaddress.ip_address(address["ip"]).is_private
+    assert port["port"] == service["spec"]["ports"][0]["port"] == 18102
+
+    policy = _one("NetworkPolicy", "site-ops-service-ai-bridge")
+    assert policy["spec"]["podSelector"] == {"matchLabels": {"app.kubernetes.io/name": SERVICE}}
+    assert policy["spec"]["policyTypes"] == ["Egress"]
+    assert policy["spec"]["egress"] == [{
+        "to": [{"ipBlock": {"cidr": address["ip"] + "/32"}}],
+        "ports": [{"protocol": "TCP", "port": 18102}],
+    }]
+
+    # Nobody else: no other policy in the namespace opens that port, and the
+    # WhatsApp gateway (which talks to the internet) cannot reach a private
+    # address at all.
+    for doc in _test():
+        if doc.get("kind") != "NetworkPolicy" or doc["metadata"]["name"] == "site-ops-service-ai-bridge":
+            continue
+        for rule in doc["spec"].get("egress") or []:
+            ports = [item.get("port") for item in rule.get("ports") or []]
+            assert 18102 not in ports, doc["metadata"]["name"]
+            if not ports and doc["spec"].get("podSelector") == {}:
+                raise AssertionError(f"{doc['metadata']['name']} opens every port to every pod")
+    gateway_policies = [policy["metadata"]["name"] for policy in _policies_selecting(_pod_labels(GATEWAY))
+                        if policy["spec"].get("egress")]
+    assert gateway_policies == [GATEWAY]
 
 
 def test_production_carries_none_of_it():
