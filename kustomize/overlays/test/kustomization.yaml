@@ -762,10 +762,11 @@ images:
 
   - name: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service
     newName: ghcr.io/halildeu/platform-backend-site-ops-service
-    # #3905: platform-backend PR #1225 (every admin hears how a task ends),
-    # squash 9e9ca5f9, tag sha-9e9ca5f. Digest read back from the GHCR package
-    # API, not from a build log. No migration beyond V6 (#1224).
-    digest: sha256:ab5501abf1f3f6578119c5ad2a968e0ac648b805a0d1cdb4e580b59fe8a207f6
+    # #3905: platform-backend PR #1226 (an answer typed without quoting
+    # completes the question just asked), squash 30281644, tag sha-3028164.
+    # Digest read back from the GHCR package API, not from a build log. No
+    # migration beyond V6 (#1224).
+    digest: sha256:47735654e514d15c81ae077f6e9865ff2222ddf4f69cb7e4d4b5dd3872fef9ba
 
   - name: docker.io/devlikeapro/waha
     # #3905: WAHA gows-2026.12.1 (docker.io image-index digest read from the
