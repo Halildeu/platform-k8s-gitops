@@ -763,11 +763,11 @@ images:
 
   - name: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service
     newName: ghcr.io/halildeu/platform-backend-site-ops-service
-    # #3905: platform-backend PR #1228 (an answer the rules cannot use is read
-    # before the same question is asked again), squash 6f4ed168, tag
-    # sha-6f4ed16. Digest read back from the GHCR package API, not from a build
-    # log. No migration beyond V6.
-    digest: sha256:f900eb034103513d755db11746c14842a048c764090dd4810ced6128a89cbb61
+    # #3905: platform-backend PR #1229 (a hurried yes is a yes, thanks get an
+    # answer, a sentence that begins with a command word is not that command),
+    # squash d88faf8c, tag sha-d88faf8. Digest read back from the GHCR package
+    # API, not from a build log. No migration beyond V6.
+    digest: sha256:f579a6ce8dd680adc8210771a6299700e06e83ac310d7d072f4a7340450dfe66
 
   - name: docker.io/devlikeapro/waha
     # #3905: WAHA gows-2026.12.1 (docker.io image-index digest read from the
