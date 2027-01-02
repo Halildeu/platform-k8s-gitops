@@ -762,11 +762,10 @@ images:
 
   - name: ghcr.io/OVERLAY_MUST_OVERRIDE/site-ops-service
     newName: ghcr.io/halildeu/platform-backend-site-ops-service
-    # #3905: platform-backend PR #1224 (the number as a help desk: requests an
-    # admin hands on with a date), squash 0ee117c7, tag sha-0ee117c. Digest
-    # read back from the GHCR package API, not from a build log. Carries
-    # Flyway V6 (additive: support_request + its number counter).
-    digest: sha256:0e75b14d09be83d70f76ac7c1f6746d0769e155b278927eb79344b564bea5851
+    # #3905: platform-backend PR #1225 (every admin hears how a task ends),
+    # squash 9e9ca5f9, tag sha-9e9ca5f. Digest read back from the GHCR package
+    # API, not from a build log. No migration beyond V6 (#1224).
+    digest: sha256:ab5501abf1f3f6578119c5ad2a968e0ac648b805a0d1cdb4e580b59fe8a207f6
 
   - name: docker.io/devlikeapro/waha
     # #3905: WAHA gows-2026.12.1 (docker.io image-index digest read from the
